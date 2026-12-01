@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { CalendarClock, Mail, RefreshCw, Send, Users } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { CalendarClock, Mail, RefreshCw, Send, Users, X } from 'lucide-react';
 import { api } from '../api.js';
 import { useAuth } from '../auth.jsx';
 import { FUNNEL_STATUSES, SourceBadge, fmtDate, fmtInTz, fmtPktDate, parseUtcDate } from '../components/Badges.jsx';
@@ -119,6 +119,16 @@ export default function EmailPage() {
   const [templateName, setTemplateName] = useState('');
   const [showTemplateSave, setShowTemplateSave] = useState(false);
   const [tplBusy, setTplBusy] = useState(false);
+  const [toInput, setToInput] = useState('');
+  const [toLead, setToLead] = useState(null);
+  const [toSuggestions, setToSuggestions] = useState([]);
+  const [toOpen, setToOpen] = useState(false);
+  const [toLoading, setToLoading] = useState(false);
+  const toRef = useRef(null);
+
+  const directToEmail = (toLead?.email || toInput).trim();
+  const hasDirectRecipient = Boolean(directToEmail);
+  const isValidDirectEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(directToEmail);
 
   const invalidTags = useMemo(
     () => findInvalidMergeTags(subject, htmlContent, textContent),
@@ -165,6 +175,50 @@ export default function EmailPage() {
   useEffect(() => {
     load();
   }, []);
+
+  useEffect(() => {
+    const onDocMouseDown = (e) => {
+      if (toRef.current && !toRef.current.contains(e.target)) {
+        setToOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocMouseDown);
+    return () => document.removeEventListener('mousedown', onDocMouseDown);
+  }, []);
+
+  useEffect(() => {
+    if (!toOpen || toLead) return;
+    let cancelled = false;
+    const q = toInput.trim();
+    const timer = setTimeout(async () => {
+      setToLoading(true);
+      try {
+        const res = await api(`/email/recipients?q=${encodeURIComponent(q)}&limit=15`);
+        if (!cancelled) setToSuggestions(res.recipients || []);
+      } catch {
+        if (!cancelled) {
+          const ql = q.toLowerCase();
+          const fallback = leads
+            .filter(
+              (l) =>
+                l.email &&
+                (!ql ||
+                  String(l.name || '').toLowerCase().includes(ql) ||
+                  String(l.email || '').toLowerCase().includes(ql) ||
+                  String(l.company || '').toLowerCase().includes(ql)),
+            )
+            .slice(0, 15);
+          setToSuggestions(fallback);
+        }
+      } finally {
+        if (!cancelled) setToLoading(false);
+      }
+    }, 180);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [toOpen, toInput, toLead, leads]);
 
   const filteredLeads = useMemo(() => {
     return leads.filter((l) => {
@@ -264,8 +318,9 @@ export default function EmailPage() {
   };
 
   const runPreview = async () => {
-    const leadId = previewLeadId || selected[0] || filteredLeads[0]?.id;
-    if (!leadId) return;
+    const leadId = toLead?.id || previewLeadId || selected[0] || filteredLeads[0]?.id;
+    const useSample = !leadId && hasDirectRecipient;
+    if (!leadId && !useSample) return;
     if (!emailAccountId) {
       setError('Select a From account (email) before preview');
       return;
@@ -273,10 +328,15 @@ export default function EmailPage() {
     setBusy(true);
     setError('');
     try {
+      const sampleName = useSample
+        ? directToEmail.split('@')[0].replace(/[._+-]+/g, ' ').trim() || 'Prospect'
+        : undefined;
       const data = await api('/email/preview', {
         method: 'POST',
         body: {
-          leadId,
+          leadId: leadId || undefined,
+          sample: useSample || undefined,
+          sampleName,
           templateId: templateId || undefined,
           subject,
           htmlContent,
@@ -285,6 +345,69 @@ export default function EmailPage() {
         },
       });
       setPreview(data);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sendDirect = async () => {
+    if (!directToEmail) {
+      setError('Enter a recipient email address or select a CRM lead in To');
+      return;
+    }
+    if (!isValidDirectEmail) {
+      setError('Enter a valid recipient email address in To');
+      return;
+    }
+    if (!emailAccountId) {
+      setError('Select a From account (email) before sending');
+      return;
+    }
+    if (!templateId && !subject.trim()) {
+      setError('Enter a subject before sending');
+      return;
+    }
+    if (!templateId && !htmlContent.trim() && !textContent.trim()) {
+      setError('Enter an email body before sending');
+      return;
+    }
+    if (
+      invalidTags.length &&
+      !window.confirm(
+        `Warning: unknown merge tag(s) detected: ${invalidTags.join(', ')}. They will render blank. Send anyway?`,
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const data = await api('/email/send-direct', {
+        method: 'POST',
+        body: {
+          toEmail: directToEmail,
+          toName: toLead?.name || undefined,
+          leadId: toLead?.id || undefined,
+          templateId: templateId || undefined,
+          subject,
+          htmlContent,
+          textContent,
+          syncToBrevo: true,
+          emailAccountId,
+        },
+      });
+      setMessage(
+        data.leadCreated
+          ? `Sent email to ${data.toEmail} (added to CRM leads)`
+          : `Sent email to ${data.toEmail}`,
+      );
+      setToInput('');
+      setToLead(null);
+      setToOpen(false);
+      load();
     } catch (e) {
       setError(e.message);
     } finally {
@@ -508,6 +631,181 @@ export default function EmailPage() {
             </select>
           </div>
 
+          <div className="field" ref={toRef} style={{ position: 'relative' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 8 }}>
+              <label className="label" style={{ margin: 0 }}>To</label>
+              {toLead ? (
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    fontSize: '0.75rem',
+                    padding: '2px 8px',
+                    borderRadius: 999,
+                    background: 'var(--brand-soft)',
+                    color: 'var(--brand)',
+                    fontWeight: 600,
+                    maxWidth: '75%',
+                  }}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    CRM lead: {toLead.name}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Clear recipient"
+                    onClick={() => {
+                      setToLead(null);
+                      setToInput('');
+                      setToOpen(false);
+                    }}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      padding: 0,
+                      cursor: 'pointer',
+                      color: 'inherit',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
+                </span>
+              ) : toInput.trim() ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ padding: '2px 6px', fontSize: '0.75rem' }}
+                  onClick={() => {
+                    setToInput('');
+                    setToLead(null);
+                    setToOpen(false);
+                  }}
+                >
+                  Clear
+                </button>
+              ) : (
+                <span style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
+                  Optional for bulk · required for 1-to-1 send
+                </span>
+              )}
+            </div>
+            <input
+              type="text"
+              className="input"
+              placeholder="Enter email address or search existing CRM lead…"
+              value={toInput}
+              autoComplete="off"
+              onFocus={() => setToOpen(true)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setToInput(val);
+                if (toLead && val.trim().toLowerCase() !== String(toLead.email || '').trim().toLowerCase()) {
+                  setToLead(null);
+                }
+                setToOpen(true);
+              }}
+            />
+            {toOpen && !toLead ? (
+              <div
+                style={{
+                  position: 'absolute',
+                  left: 0,
+                  right: 0,
+                  top: '100%',
+                  marginTop: 4,
+                  zIndex: 30,
+                  background: 'var(--card, #fff)',
+                  border: '1px solid var(--border, #e2e8f0)',
+                  borderRadius: 8,
+                  boxShadow: '0 8px 24px rgba(15, 23, 42, 0.12)',
+                  maxHeight: 240,
+                  overflowY: 'auto',
+                }}
+              >
+                {isValidDirectEmail &&
+                !toSuggestions.some(
+                  (r) => String(r.email || '').trim().toLowerCase() === directToEmail.toLowerCase(),
+                ) ? (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      setToLead(null);
+                      setToInput(directToEmail);
+                      setToOpen(false);
+                    }}
+                    style={{
+                      width: '100%',
+                      textAlign: 'left',
+                      padding: '8px 10px',
+                      border: 'none',
+                      borderBottom: '1px solid var(--border, #e2e8f0)',
+                      background: 'var(--brand-soft)',
+                      cursor: 'pointer',
+                      fontSize: '0.84rem',
+                      color: 'var(--text, #0f172a)',
+                    }}
+                  >
+                    <strong>Send directly to:</strong> {directToEmail}
+                  </button>
+                ) : null}
+                {toLoading && !toSuggestions.length ? (
+                  <div style={{ padding: '10px', fontSize: '0.82rem', color: 'var(--muted)' }}>
+                    Searching CRM leads…
+                  </div>
+                ) : toSuggestions.length ? (
+                  toSuggestions.map((lead) => (
+                    <button
+                      key={lead.id}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setToLead(lead);
+                        setToInput(lead.email || '');
+                        setToOpen(false);
+                      }}
+                      style={{
+                        width: '100%',
+                        textAlign: 'left',
+                        padding: '8px 10px',
+                        border: 'none',
+                        borderBottom: '1px solid var(--border, #f1f5f9)',
+                        background: 'transparent',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: '0.86rem', fontWeight: 600, color: 'var(--text, #0f172a)' }}>
+                          {lead.name || lead.email}
+                          {lead.company && lead.company !== lead.name ? (
+                            <span style={{ fontWeight: 400, color: 'var(--muted)' }}> · {lead.company}</span>
+                          ) : null}
+                        </div>
+                        <div style={{ fontSize: '0.78rem', color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {lead.email}
+                        </div>
+                      </div>
+                      <SourceBadge source={lead.source} />
+                    </button>
+                  ))
+                ) : (
+                  <div style={{ padding: '10px', fontSize: '0.82rem', color: 'var(--muted)' }}>
+                    {toInput.trim()
+                      ? 'No matching CRM lead — type a full email address to send directly'
+                      : 'Start typing a name or email address…'}
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </div>
+
           <div className="field">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
               <label className="label" style={{ margin: 0 }}>Template</label>
@@ -658,11 +956,28 @@ export default function EmailPage() {
             <button type="button" className="btn btn-secondary" disabled={busy} onClick={runPreview}>
               Preview merge
             </button>
+            {hasDirectRecipient ? (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy || !status?.enabled}
+                onClick={sendDirect}
+              >
+                <Send size={16} /> Send email
+              </button>
+            ) : null}
             {canBulk ? (
               <>
-                <button type="button" className="btn btn-primary" disabled={busy || !status?.enabled} onClick={sendBulk}>
-                  <Send size={16} /> Send to selected ({selected.length})
-                </button>
+                {!hasDirectRecipient || selected.length > 0 ? (
+                  <button
+                    type="button"
+                    className={hasDirectRecipient ? 'btn btn-secondary' : 'btn btn-primary'}
+                    disabled={busy || !status?.enabled}
+                    onClick={sendBulk}
+                  >
+                    <Send size={16} /> Send to selected ({selected.length})
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="btn btn-secondary"
@@ -675,11 +990,11 @@ export default function EmailPage() {
                   <Users size={16} /> Sync to Brevo
                 </button>
               </>
-            ) : (
+            ) : !hasDirectRecipient ? (
               <p className="stat-hint">
-                Bulk send is unavailable for your role — use the lead drawer for one-off sends.
+                Bulk send is unavailable for your role — enter a recipient in To or use the lead drawer for one-off sends.
               </p>
-            )}
+            ) : null}
           </div>
 
           {canBulk && showSchedule ? (
