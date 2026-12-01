@@ -318,9 +318,9 @@ export default function EmailPage() {
   };
 
   const runPreview = async () => {
-    const leadId = toLead?.id || previewLeadId || selected[0] || filteredLeads[0]?.id;
-    const useSample = !leadId && hasDirectRecipient;
-    if (!leadId && !useSample) return;
+    const isDirectTo = hasDirectRecipient && !toLead?.id;
+    const leadId = toLead?.id || (isDirectTo ? undefined : previewLeadId || selected[0] || filteredLeads[0]?.id);
+    if (!leadId && !isDirectTo) return;
     if (!emailAccountId) {
       setError('Select a From account (email) before preview');
       return;
@@ -328,15 +328,11 @@ export default function EmailPage() {
     setBusy(true);
     setError('');
     try {
-      const sampleName = useSample
-        ? directToEmail.split('@')[0].replace(/[._+-]+/g, ' ').trim() || 'Prospect'
-        : undefined;
       const data = await api('/email/preview', {
         method: 'POST',
         body: {
           leadId: leadId || undefined,
-          sample: useSample || undefined,
-          sampleName,
+          toEmail: isDirectTo ? directToEmail : undefined,
           templateId: templateId || undefined,
           subject,
           htmlContent,
