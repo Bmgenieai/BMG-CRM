@@ -10,7 +10,7 @@ const emptyForm = {
   verified: false,
   is_active: true,
   is_default: false,
-  daily_limit: '50',
+  daily_limit: '100',
   min_delay_seconds: '60',
   imap_enabled: false,
   imap_host: '',
@@ -71,7 +71,7 @@ export default function EmailAccountsPage() {
       verified: Boolean(a.verified),
       is_active: Boolean(a.is_active),
       is_default: Boolean(a.is_default),
-      daily_limit: String(a.daily_limit ?? 50),
+      daily_limit: String(a.daily_limit ?? 100),
       min_delay_seconds: String(a.min_delay_seconds ?? 60),
       imap_enabled: Boolean(a.imap_enabled),
       imap_host: a.imap_host || '',
@@ -99,7 +99,7 @@ export default function EmailAccountsPage() {
         verified: form.verified,
         is_active: form.is_active,
         is_default: form.is_default,
-        daily_limit: Number(form.daily_limit) || 50,
+        daily_limit: Number(form.daily_limit) || 100,
         min_delay_seconds: Math.max(0, Number(form.min_delay_seconds) || 0),
         imap_enabled: form.imap_enabled,
         imap_host: form.imap_host || null,
@@ -324,7 +324,7 @@ export default function EmailAccountsPage() {
                 <tbody>
                   {accounts.map((a) => {
                     const sentToday = Number(a.sent_today || 0);
-                    const cap = Number(a.daily_limit || 50);
+                    const cap = Number(a.daily_limit || 100);
                     const atCap = sentToday >= cap;
                     return (
                     <tr key={a.id}>

@@ -1002,7 +1002,7 @@ export default function CampaignsPage() {
                       <span>
                         <strong>{a.label}</strong> · {a.email}{' '}
                         <span className="stat-hint">
-                          ({a.sent_today ?? 0}/{a.daily_limit ?? 50} today)
+                          ({a.sent_today ?? 0}/{a.daily_limit ?? 100} today)
                         </span>
                       </span>
                     </label>
@@ -1909,7 +1909,7 @@ export default function CampaignsPage() {
                             <span>
                               <strong>{a.label}</strong> · {a.email}{' '}
                               <span className="stat-hint">
-                                ({a.sent_today ?? 0}/{a.daily_limit ?? 50} today)
+                                ({a.sent_today ?? 0}/{a.daily_limit ?? 100} today)
                               </span>
                             </span>
                           </label>
