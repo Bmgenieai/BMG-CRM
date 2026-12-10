@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarClock, Mail, RefreshCw, Send, Users, X } from 'lucide-react';
+import { Mail, RefreshCw, Send, X } from 'lucide-react';
 import { api } from '../api.js';
 import { useAuth } from '../auth.jsx';
-import { FUNNEL_STATUSES, SourceBadge, fmtDate, fmtInTz, fmtPktDate, parseUtcDate } from '../components/Badges.jsx';
+import { SourceBadge, fmtInTz, parseUtcDate } from '../components/Badges.jsx';
 
 const VALID_MERGE_TAGS = new Set([
   'name',
@@ -31,36 +31,6 @@ function findInvalidMergeTags(...texts) {
     }
   }
   return [...bad];
-}
-
-const COLD_EMAIL_STAGES = [
-  ...FUNNEL_STATUSES,
-  { value: 'challenge_offered', label: 'Challenge offered' },
-  { value: 'challenge_accepted', label: 'Challenge accepted' },
-  { value: 'trial', label: 'Trial' },
-];
-
-function chunkArray(arr, size = 25) {
-  const out = [];
-  for (let i = 0; i < arr.length; i += size) {
-    out.push(arr.slice(i, i + size));
-  }
-  return out;
-}
-
-function toLocalInputValue() {
-  const d = new Date(Date.now() + 60 * 60 * 1000);
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function fmtDay(iso) {
-  if (!iso) return '—';
-  try {
-    return new Date(iso).toLocaleDateString();
-  } catch {
-    return iso;
-  }
 }
 
 function fmtTimeOnlyInTz(iso, timeZone = 'Asia/Karachi') {
@@ -93,25 +63,15 @@ export default function EmailPage() {
   const canBulk = can('email:bulk_send');
 
   const [status, setStatus] = useState(null);
-  const [lists, setLists] = useState([]);
   const [templates, setTemplates] = useState([]);
-  const [leads, setLeads] = useState([]);
-  const [selected, setSelected] = useState([]);
   const [templateId, setTemplateId] = useState('');
   const [subject, setSubject] = useState('');
   const [htmlContent, setHtmlContent] = useState('');
   const [textContent, setTextContent] = useState('');
-  const [previewLeadId, setPreviewLeadId] = useState('');
   const [preview, setPreview] = useState(null);
-  const [sourceFilter, setSourceFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
-  const [emailStatusFilter, setEmailStatusFilter] = useState('not_sent');
   const [busy, setBusy] = useState(false);
-  const [batchProgress, setBatchProgress] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const [showSchedule, setShowSchedule] = useState(false);
-  const [scheduleAt, setScheduleAt] = useState(() => toLocalInputValue());
   const [scheduledBatches, setScheduledBatches] = useState([]);
   const [accounts, setAccounts] = useState([]);
   const [emailAccountId, setEmailAccountId] = useState('');
@@ -138,15 +98,13 @@ export default function EmailPage() {
   const load = async () => {
     setError('');
     try {
-      const [st, tpl, leadRows, acc] = await Promise.all([
+      const [st, tpl, acc] = await Promise.all([
         api('/email/status'),
         api('/email/templates'),
-        api('/leads'),
         api('/email/accounts').catch(() => ({ accounts: [] })),
       ]);
       setStatus(st);
       setTemplates(tpl.templates || []);
-      setLeads(leadRows || []);
       const activeAccounts = (acc.accounts || []).filter((a) => a.is_active);
       setAccounts(activeAccounts);
       if (!emailAccountId) {
@@ -154,12 +112,6 @@ export default function EmailPage() {
         if (def) setEmailAccountId(def.id);
       }
       if (canBulk) {
-        try {
-          const listData = await api('/email/lists');
-          setLists(listData.lists || []);
-        } catch {
-          setLists([]);
-        }
         try {
           const sched = await api('/email/scheduled?status=pending');
           setScheduledBatches(sched.batches || []);
@@ -196,20 +148,7 @@ export default function EmailPage() {
         const res = await api(`/email/recipients?q=${encodeURIComponent(q)}&limit=15`);
         if (!cancelled) setToSuggestions(res.recipients || []);
       } catch {
-        if (!cancelled) {
-          const ql = q.toLowerCase();
-          const fallback = leads
-            .filter(
-              (l) =>
-                l.email &&
-                (!ql ||
-                  String(l.name || '').toLowerCase().includes(ql) ||
-                  String(l.email || '').toLowerCase().includes(ql) ||
-                  String(l.company || '').toLowerCase().includes(ql)),
-            )
-            .slice(0, 15);
-          setToSuggestions(fallback);
-        }
+        if (!cancelled) setToSuggestions([]);
       } finally {
         if (!cancelled) setToLoading(false);
       }
@@ -218,20 +157,7 @@ export default function EmailPage() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [toOpen, toInput, toLead, leads]);
-
-  const filteredLeads = useMemo(() => {
-    return leads.filter((l) => {
-      if (!l.email) return false;
-      if (sourceFilter && l.source !== sourceFilter) return false;
-      if (statusFilter && l.status !== statusFilter) return false;
-      if (emailStatusFilter === 'sent' && !l.last_emailed_at) return false;
-      if (emailStatusFilter === 'not_sent' && l.last_emailed_at) return false;
-      if (emailStatusFilter === 'opened' && !(Number(l.email_open_count) > 0)) return false;
-      if (emailStatusFilter === 'replied' && !(Number(l.email_reply_count) > 0)) return false;
-      return true;
-    });
-  }, [leads, sourceFilter, statusFilter, emailStatusFilter]);
+  }, [toOpen, toInput, toLead]);
 
   const applyTemplate = (id) => {
     setTemplateId(id);
@@ -307,20 +233,13 @@ export default function EmailPage() {
     }
   };
 
-  const toggle = (id) => {
-    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  };
-
-  const toggleAll = () => {
-    const ids = filteredLeads.map((l) => l.id);
-    const allSelected = ids.length && ids.every((id) => selected.includes(id));
-    setSelected(allSelected ? selected.filter((id) => !ids.includes(id)) : [...new Set([...selected, ...ids])]);
-  };
-
   const runPreview = async () => {
     const isDirectTo = hasDirectRecipient && !toLead?.id;
-    const leadId = toLead?.id || (isDirectTo ? undefined : previewLeadId || selected[0] || filteredLeads[0]?.id);
-    if (!leadId && !isDirectTo) return;
+    const leadId = toLead?.id;
+    if (!leadId && !isDirectTo) {
+      setError('Enter a recipient email address or select a CRM lead in To before previewing');
+      return;
+    }
     if (!emailAccountId) {
       setError('Select a From account (email) before preview');
       return;
@@ -411,171 +330,6 @@ export default function EmailPage() {
     }
   };
 
-  const sendBulk = async () => {
-    if (!selected.length) {
-      setError('Select at least one lead');
-      return;
-    }
-    if (!emailAccountId) {
-      setError('Select a From account (email) before sending');
-      return;
-    }
-    if (
-      invalidTags.length &&
-      !window.confirm(
-        `Warning: unknown merge tag(s) detected: ${invalidTags.join(', ')}. They will render blank. Send anyway?`,
-      )
-    ) {
-      return;
-    }
-    const batches = chunkArray(selected, 25);
-    if (
-      batches.length > 1 &&
-      !window.confirm(
-        `You selected ${selected.length} leads. They will be sent in ${batches.length} batches of up to 25 leads. Continue?`,
-      )
-    ) {
-      return;
-    }
-    setBusy(true);
-    setError('');
-    setMessage('');
-    let totalSent = 0;
-    let totalFailed = 0;
-    let totalSuppressed = 0;
-    let totalCapped = 0;
-    try {
-      for (let i = 0; i < batches.length; i += 1) {
-        if (batches.length > 1) {
-          setBatchProgress(`Sending batch ${i + 1} of ${batches.length}…`);
-        }
-        const data = await api('/email/bulk-send', {
-          method: 'POST',
-          body: {
-            leadIds: batches[i],
-            templateId: templateId || undefined,
-            subject,
-            htmlContent,
-            textContent,
-            syncToBrevo: true,
-            emailAccountId,
-          },
-        });
-        totalSent += Number(data.sent || 0);
-        totalFailed += Number(data.failed || 0);
-        totalSuppressed += Number(data.skippedSuppressed || 0);
-        totalCapped += Number(data.skippedDailyCap || 0);
-        if (data.skippedDailyCap > 0) break;
-      }
-      const parts = [`Sent ${totalSent} email(s)`];
-      if (totalFailed) parts.push(`${totalFailed} failed`);
-      if (totalSuppressed) parts.push(`${totalSuppressed} suppressed/skipped`);
-      if (totalCapped) parts.push(`${totalCapped} paused (daily cap reached)`);
-      setMessage(parts.join(' · '));
-      setSelected([]);
-      load();
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setBatchProgress('');
-      setBusy(false);
-    }
-  };
-
-  const syncBulk = async () => {
-    if (!selected.length) {
-      setError('Select leads to sync');
-      return;
-    }
-    setBusy(true);
-    setError('');
-    setMessage('');
-    try {
-      const data = await api('/email/sync-bulk', {
-        method: 'POST',
-        body: { leadIds: selected },
-      });
-      setMessage(`Synced ${data.synced} contact(s) to Brevo${data.failed ? ` · ${data.failed} failed` : ''}`);
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const scheduleBulk = async () => {
-    if (!selected.length) {
-      setError('Select at least one lead');
-      return;
-    }
-    if (!emailAccountId) {
-      setError('Select a From account (email) before scheduling');
-      return;
-    }
-    if (!scheduleAt) {
-      setError('Pick a date and time to schedule');
-      return;
-    }
-    const when = new Date(scheduleAt);
-    if (Number.isNaN(when.getTime()) || when.getTime() <= Date.now()) {
-      setError('Schedule time must be in the future');
-      return;
-    }
-    if (
-      invalidTags.length &&
-      !window.confirm(
-        `Warning: unknown merge tag(s) detected: ${invalidTags.join(', ')}. They will render blank. Schedule anyway?`,
-      )
-    ) {
-      return;
-    }
-    const batches = chunkArray(selected, 25);
-    setBusy(true);
-    setError('');
-    setMessage('');
-    let totalScheduled = 0;
-    let totalSuppressed = 0;
-    let lastAt = when.toISOString();
-    try {
-      for (let i = 0; i < batches.length; i += 1) {
-        if (batches.length > 1) {
-          setBatchProgress(`Scheduling batch ${i + 1} of ${batches.length}…`);
-        }
-        // Space batches slightly (5 min apart) when scheduling >25 leads
-        const batchTime = new Date(when.getTime() + i * 5 * 60 * 1000);
-        const data = await api('/email/schedule', {
-          method: 'POST',
-          body: {
-            leadIds: batches[i],
-            templateId: templateId || undefined,
-            subject,
-            htmlContent,
-            textContent,
-            syncToBrevo: true,
-            scheduledAt: batchTime.toISOString(),
-            emailAccountId,
-          },
-        });
-        totalScheduled += Number(data.count || 0);
-        totalSuppressed += Number(data.skippedSuppressed || 0);
-        lastAt = data.scheduledAt || lastAt;
-      }
-      setMessage(
-        `Scheduled ${totalScheduled} email(s) across ${batches.length} batch(es) starting ${fmtDate(when.toISOString())}${
-          totalSuppressed ? ` · ${totalSuppressed} suppressed/skipped` : ''
-        }`,
-      );
-      setSelected([]);
-      setShowSchedule(false);
-      load();
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setBatchProgress('');
-      setBusy(false);
-    }
-  };
-
   const cancelBatch = async (batch) => {
     setBusy(true);
     setError('');
@@ -602,7 +356,7 @@ export default function EmailPage() {
       {error ? <div className="login-error">{error}</div> : null}
       {message ? <div className="card" style={{ borderColor: 'var(--success)', color: 'var(--success)', marginBottom: '1rem' }}>{message}</div> : null}
 
-      <div className="grid grid-2">
+      <div className="grid grid-2" style={{ alignItems: 'start' }}>
         <div className="card">
           <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
             <Mail size={18} /> Compose
@@ -684,7 +438,7 @@ export default function EmailPage() {
                 </button>
               ) : (
                 <span style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
-                  Optional for bulk · required for 1-to-1 send
+                  Enter email or search CRM lead
                 </span>
               )}
             </div>
@@ -925,110 +679,19 @@ export default function EmailPage() {
             />
           </div>
 
-          {selected.length > 25 ? (
-            <div
-              style={{
-                marginBottom: '0.75rem',
-                padding: '0.6rem 0.75rem',
-                borderRadius: 8,
-                border: '1px solid #f59e0b',
-                background: 'rgba(245, 158, 11, 0.12)',
-                color: '#92400e',
-                fontSize: 13,
-              }}
-            >
-              <strong>{selected.length} leads selected</strong> — will be automatically processed in{' '}
-              <strong>{Math.ceil(selected.length / 25)} batches of 25</strong> (respecting inbox daily cap &amp; suppression list).
-            </div>
-          ) : null}
-
-          {batchProgress ? (
-            <div style={{ marginBottom: '0.75rem', fontSize: 13, fontWeight: 600, color: 'var(--brand)' }}>
-              {batchProgress}
-            </div>
-          ) : null}
-
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button type="button" className="btn btn-secondary" disabled={busy} onClick={runPreview}>
               Preview merge
             </button>
-            {hasDirectRecipient ? (
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={busy || !status?.enabled}
-                onClick={sendDirect}
-              >
-                <Send size={16} /> Send email
-              </button>
-            ) : null}
-            {canBulk ? (
-              <>
-                {!hasDirectRecipient || selected.length > 0 ? (
-                  <button
-                    type="button"
-                    className={hasDirectRecipient ? 'btn btn-secondary' : 'btn btn-primary'}
-                    disabled={busy || !status?.enabled}
-                    onClick={sendBulk}
-                  >
-                    <Send size={16} /> Send to selected ({selected.length})
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={busy || !status?.enabled}
-                  onClick={() => setShowSchedule((v) => !v)}
-                >
-                  <CalendarClock size={16} /> Schedule
-                </button>
-                <button type="button" className="btn btn-secondary" disabled={busy || !status?.enabled} onClick={syncBulk}>
-                  <Users size={16} /> Sync to Brevo
-                </button>
-              </>
-            ) : !hasDirectRecipient ? (
-              <p className="stat-hint">
-                Bulk send is unavailable for your role — enter a recipient in To or use the lead drawer for one-off sends.
-              </p>
-            ) : null}
-          </div>
-
-          {canBulk && showSchedule ? (
-            <div
-              style={{
-                marginTop: '0.75rem',
-                padding: '0.75rem',
-                background: 'var(--brand-soft)',
-                borderRadius: 8,
-                display: 'flex',
-                flexWrap: 'wrap',
-                gap: 8,
-                alignItems: 'flex-end',
-              }}
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy || !status?.enabled}
+              onClick={sendDirect}
             >
-              <label className="field" style={{ margin: 0, minWidth: 220 }}>
-                <span className="label">Send at (your local time)</span>
-                <input
-                  type="datetime-local"
-                  className="input"
-                  value={scheduleAt}
-                  onChange={(e) => setScheduleAt(e.target.value)}
-                />
-              </label>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={busy || !status?.enabled || !selected.length}
-                onClick={scheduleBulk}
-              >
-                Confirm schedule ({selected.length})
-              </button>
-              <p className="stat-hint" style={{ margin: 0, flexBasis: '100%' }}>
-                CRM sends via Brevo automatically at that time (checked every ~30s). Selections over 25 leads
-                are automatically split into batches of 25 spaced 5 minutes apart.
-              </p>
-            </div>
-          ) : null}
+              <Send size={16} /> Send email
+            </button>
+          </div>
 
           {preview ? (
             <div style={{ marginTop: '1rem', padding: '0.75rem', background: 'var(--brand-soft)', borderRadius: 8 }}>
@@ -1041,203 +704,92 @@ export default function EmailPage() {
           ) : null}
         </div>
 
-        <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
-            <h3 style={{ margin: 0 }}>Select leads</h3>
-            <button type="button" className="btn btn-ghost" onClick={load}>
-              <RefreshCw size={16} /> Refresh
-            </button>
-          </div>
-
-          <div style={{ display: 'flex', gap: 8, marginBottom: '0.75rem', flexWrap: 'wrap' }}>
-            <select className="select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ flex: 1, minWidth: 120 }}>
-              <option value="">All CRM stages</option>
-              {COLD_EMAIL_STAGES.map((st) => (
-                <option key={st.value} value={st.value}>
-                  {st.label}
-                </option>
-              ))}
-            </select>
-            <select className="select" value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} style={{ flex: 1, minWidth: 120 }}>
-              <option value="">All sources</option>
-              <option value="signup_no_listing">Signup · no listing</option>
-              <option value="free_credit_no_purchase">Free credit</option>
-              <option value="purchased_no_repurchase">Win-back</option>
-              <option value="csv_import">CSV / Meta</option>
-              <option value="linkedin">LinkedIn</option>
-              <option value="facebook">Facebook</option>
-              <option value="instagram">Instagram</option>
-              <option value="telesales">BD</option>
-              <option value="manual">Manual</option>
-            </select>
-            <select
-              className="select"
-              value={emailStatusFilter}
-              onChange={(e) => setEmailStatusFilter(e.target.value)}
-              style={{ flex: 1, minWidth: 120 }}
-            >
-              <option value="">All email</option>
-              <option value="not_sent">Not emailed yet</option>
-              <option value="sent">Already emailed</option>
-              <option value="opened">Opened email</option>
-              <option value="replied">Replied email</option>
-            </select>
-          </div>
-
-          <div className="field">
-            <label className="label">Preview as lead</label>
-            <select className="select" value={previewLeadId} onChange={(e) => setPreviewLeadId(e.target.value)}>
-              <option value="">First selected / first in list</option>
-              {filteredLeads.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.name} ({l.email})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {lists.length ? (
-            <p className="stat-hint" style={{ marginBottom: '0.5rem' }}>
-              Brevo lists: {lists.map((l) => `#${l.id} ${l.name}`).join(' · ')}
+        {canBulk ? (
+          <div className="card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+              <h3 style={{ margin: 0 }}>Upcoming scheduled sends</h3>
+              <button type="button" className="btn btn-ghost" onClick={load}>
+                <RefreshCw size={16} /> Refresh
+              </button>
+            </div>
+            <p className="stat-hint" style={{ marginTop: 0 }}>
+              Campaign sends: Mon–Fri, 9:00 AM–5:00 PM in each campaign’s audience timezone (at the
+              preferred send time). Click a recipient count to see every lead.
             </p>
-          ) : null}
-
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>
-                    <input type="checkbox" checked={filteredLeads.length > 0 && filteredLeads.every((l) => selected.includes(l.id))} onChange={toggleAll} />
-                  </th>
-                  <th>Lead</th>
-                  <th>Source</th>
-                  <th>Date added</th>
-                  <th>Email</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredLeads.map((l) => (
-                  <tr key={l.id}>
-                    <td>
-                      <input type="checkbox" checked={selected.includes(l.id)} onChange={() => toggle(l.id)} />
-                    </td>
-                    <td>
-                      <div>{l.name}</div>
-                      <div style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>{l.email}</div>
-                    </td>
-                    <td>
-                      <SourceBadge source={l.source} />
-                    </td>
-                    <td style={{ fontSize: '0.82rem', whiteSpace: 'nowrap' }}>
-                      {fmtDay(l.date_added_effective || l.date_added || l.created_at)}
-                    </td>
-                    <td>
-                      {l.last_emailed_at ? (
-                        <div>
-                          <span className="badge badge-blue">
-                            {(l.email_reply_count || 0) > 0
-                              ? `Replied (${l.email_reply_count})`
-                              : (l.email_open_count || 0) > 0
-                                ? `Opened (${l.email_open_count})`
-                                : 'Sent'}
+            {scheduledBatches.length ? (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>When (audience TZ)</th>
+                      <th>Campaign</th>
+                      <th>Step</th>
+                      <th>Subject</th>
+                      <th>Recipients</th>
+                      <th>By</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {scheduledBatches.map((b) => (
+                      <tr key={b.id || b.batchId}>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          {fmtScheduleRange(b.scheduledAt, b.scheduledEndAt, b.timezone)}
+                          <span className="stat-hint" style={{ display: 'block' }}>
+                            {b.timezone
+                              ? b.timezone.replace(/_/g, ' ').split('/').pop()
+                              : 'PKT'}
+                            {b.senderCount > 1 ? ` · ${b.senderCount} senders` : ''}
                           </span>
-                          <div style={{ fontSize: '0.72rem', color: 'var(--muted)', marginTop: 2 }}>
-                            {fmtDay(l.last_emailed_at)}
-                          </div>
-                        </div>
-                      ) : (
-                        <span className="badge badge-grey">Not sent</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-                {!filteredLeads.length ? (
-                  <tr>
-                    <td colSpan={5} className="empty">
-                      No leads with email match filters
-                    </td>
-                  </tr>
-                ) : null}
-              </tbody>
-            </table>
+                        </td>
+                        <td>{b.campaignName || '— (cold email)'}</td>
+                        <td>
+                          {b.stepLabel || '—'}
+                          {b.emailType && b.emailType !== 'cold' ? (
+                            <span className="stat-hint">
+                              {' '}
+                              · {b.emailType === 'new' ? 'first email' : 'follow-up'}
+                            </span>
+                          ) : null}
+                          {b.variantKey ? (
+                            <span className="stat-hint"> · var {b.variantKey}</span>
+                          ) : null}
+                        </td>
+                        <td>{b.subject || b.templateId || '—'}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="table-num-btn"
+                            onClick={() => setRecipientsModal(b)}
+                            title="View all recipients"
+                          >
+                            {b.count}
+                          </button>
+                        </td>
+                        <td>{b.scheduledByName || '—'}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            disabled={busy}
+                            onClick={() => cancelBatch(b)}
+                          >
+                            Cancel
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="empty" style={{ margin: '1rem 0 0' }}>
+                No upcoming scheduled sends.
+              </p>
+            )}
           </div>
-        </div>
+        ) : null}
       </div>
-
-      {canBulk && scheduledBatches.length ? (
-        <div className="card" style={{ marginTop: '1rem' }}>
-          <h3 style={{ marginTop: 0 }}>Upcoming scheduled sends</h3>
-          <p className="stat-hint" style={{ marginTop: 0 }}>
-            Campaign sends: Mon–Fri, 9:00 AM–5:00 PM in each campaign’s audience timezone (at the
-            preferred send time). Click a recipient count to see every lead.
-          </p>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>When (audience TZ)</th>
-                  <th>Campaign</th>
-                  <th>Step</th>
-                  <th>Subject</th>
-                  <th>Recipients</th>
-                  <th>By</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {scheduledBatches.map((b) => (
-                  <tr key={b.id || b.batchId}>
-                    <td style={{ whiteSpace: 'nowrap' }}>
-                      {fmtScheduleRange(b.scheduledAt, b.scheduledEndAt, b.timezone)}
-                      <span className="stat-hint" style={{ display: 'block' }}>
-                        {b.timezone
-                          ? b.timezone.replace(/_/g, ' ').split('/').pop()
-                          : 'PKT'}
-                        {b.senderCount > 1 ? ` · ${b.senderCount} senders` : ''}
-                      </span>
-                    </td>
-                    <td>{b.campaignName || '— (cold email)'}</td>
-                    <td>
-                      {b.stepLabel || '—'}
-                      {b.emailType && b.emailType !== 'cold' ? (
-                        <span className="stat-hint">
-                          {' '}
-                          · {b.emailType === 'new' ? 'first email' : 'follow-up'}
-                        </span>
-                      ) : null}
-                      {b.variantKey ? (
-                        <span className="stat-hint"> · var {b.variantKey}</span>
-                      ) : null}
-                    </td>
-                    <td>{b.subject || b.templateId || '—'}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className="table-num-btn"
-                        onClick={() => setRecipientsModal(b)}
-                        title="View all recipients"
-                      >
-                        {b.count}
-                      </button>
-                    </td>
-                    <td>{b.scheduledByName || '—'}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        disabled={busy}
-                        onClick={() => cancelBatch(b)}
-                      >
-                        Cancel
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      ) : null}
 
       {recipientsModal ? (
         <div
